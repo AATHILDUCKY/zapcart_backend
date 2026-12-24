@@ -1,0 +1,36 @@
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies / build output
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Runtime data
+logs/
+*.log
+.pm2/
+uploads/*
+!uploads/.gitkeep
+
+# Local ML model cache
+models/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+
+# Keys / certificates
+*.pem
+*.key
+*.p12
+*.crt
+*.csr

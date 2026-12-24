@@ -1,0 +1,356 @@
+openapi: 3.0.3
+info:
+  title: ZapCart Returns, Defects & Refunds API
+  version: 1.0.0
+  description: Customer returns, inspection, refunds, supplier traceability, GRN batches, claims and reports.
+servers:
+  - url: http://localhost:5000/api
+security:
+  - bearerAuth: []
+paths:
+  /returns/eligible-items:
+    get:
+      summary: Delivered sale items eligible for return
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Eligible items }
+  /returns:
+    get:
+      summary: List returns (paginated)
+      parameters:
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, default: 20 } }
+        - { name: status, in: query, schema: { type: string, enum: [REQUESTED, APPROVED, REJECTED, RECEIVED, INSPECTED, REFUNDED, REPLACED, CREDITED, REPAIRED, CLOSED] } }
+        - { name: reason, in: query, schema: { type: string } }
+        - { name: supplierId, in: query, schema: { type: string, format: uuid } }
+        - { name: productId, in: query, schema: { type: string, format: uuid } }
+        - { name: serialNo, in: query, schema: { type: string } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses:
+        '200': { description: Return list with status counts }
+    post:
+      summary: Create a return request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateReturn'
+      responses:
+        '201': { description: Created return }
+        '400': { description: Eligibility / validation error }
+  /returns/{id}:
+    get:
+      summary: Return detail (timeline, traceability, refunds)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '200': { description: Return detail }
+  /returns/{id}/approve:
+    patch:
+      summary: Approve a requested return (STAFF/ADMIN)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        '200': { description: Approved return }
+  /returns/{id}/reject:
+    patch:
+      summary: Reject a return (STAFF/ADMIN)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        '200': { description: Rejected return }
+  /returns/{id}/receive:
+    patch:
+      summary: Mark returned item received (STAFF/ADMIN)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { conditionOnReceipt: { type: string }, note: { type: string } } }
+      responses:
+        '200': { description: Received return }
+  /returns/{id}/inspect:
+    patch:
+      summary: Record inspection outcome and update stock (STAFF/ADMIN)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome]
+              properties:
+                outcome: { type: string, enum: [RESELLABLE, DEFECTIVE_SUPPLIER_FAULT, DAMAGED_BY_CUSTOMER, SCRAP] }
+                notes: { type: string }
+                supplierId: { type: string, format: uuid }
+                serialNo: { type: string }
+      responses:
+        '200': { description: Inspected return }
+  /returns/{id}/resolve:
+    patch:
+      summary: Resolve return (refund/replacement/store credit/repair)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                resolution: { type: string, enum: [REFUND, REPLACEMENT, STORE_CREDIT, REPAIR] }
+                note: { type: string }
+                refundAmount: { type: string }
+                refundMethod: { type: string, enum: [CASH, CARD, BANK, STORE_CREDIT] }
+                idempotencyKey: { type: string }
+      responses:
+        '200': { description: Resolved return }
+  /returns/{id}/close:
+    patch:
+      summary: Close a resolved or rejected return
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string } } }
+      responses:
+        '200': { description: Closed return }
+  /refunds:
+    get:
+      summary: List refunds (ADMIN/STAFF/FINANCE)
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: orderId, in: query, schema: { type: string, format: uuid } }
+        - { name: returnId, in: query, schema: { type: string, format: uuid } }
+        - { name: method, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Refund list }
+    post:
+      summary: Create a refund (idempotent; threshold approval)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, method]
+              properties:
+                orderId: { type: string, format: uuid }
+                returnId: { type: string, format: uuid }
+                amount: { type: number, minimum: 0.01 }
+                method: { type: string, enum: [CASH, CARD, BANK, STORE_CREDIT] }
+                idempotencyKey: { type: string }
+                note: { type: string }
+      responses:
+        '201': { description: Refund created (or idempotent replay) }
+        '403': { description: Above approval threshold }
+        '400': { description: Exceeds paid amount or return value }
+  /admin/suppliers:
+    get:
+      summary: List suppliers with batch/claim counts
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: type, in: query, schema: { type: string, enum: [AGENT, DEALER, SHOP] } }
+        - { name: status, in: query, schema: { type: string, enum: [active, inactive] } }
+        - { name: search, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Supplier list }
+    post:
+      summary: Create supplier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                code: { type: string }
+                type: { type: string, enum: [AGENT, DEALER, SHOP] }
+                contactPerson: { type: string }
+                phone: { type: string }
+                email: { type: string }
+                address: { type: string }
+                paymentTerms: { type: string }
+                returnWindowDays: { type: integer, default: 7 }
+                warrantyDays: { type: integer, default: 0 }
+                warrantyTerms: { type: string }
+                notes: { type: string }
+      responses:
+        '201': { description: Supplier created }
+  /admin/suppliers/{id}:
+    get:
+      summary: Supplier detail
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Supplier } }
+    patch:
+      summary: Update supplier
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Supplier updated } }
+    delete:
+      summary: Delete (or deactivate when history exists)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Result } }
+  /admin/suppliers/{id}/defects:
+    get:
+      summary: Defect dashboard for a supplier
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: outcome, in: query, schema: { type: string } }
+        - { name: search, in: query, schema: { type: string } }
+      responses:
+        '200': { description: Supplier summary, defective returns and claims }
+  /admin/purchases:
+    get:
+      summary: List GRN batches
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: supplierId, in: query, schema: { type: string, format: uuid } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses: { '200': { description: Batches } }
+    post:
+      summary: Create GRN batch (receives stock by default)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [supplierId, items]
+              properties:
+                supplierId: { type: string, format: uuid }
+                batchNo: { type: string }
+                invoiceNo: { type: string }
+                receivedAt: { type: string, format: date-time }
+                notes: { type: string }
+                receiveStock: { type: boolean, default: true }
+                serials: { type: array, items: { type: string } }
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [productId, quantity, unitCost]
+                    properties:
+                      productId: { type: string, format: uuid }
+                      variantId: { type: string, format: uuid }
+                      quantity: { type: integer }
+                      unitCost: { type: string }
+                      entries:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            warehouseId: { type: string, format: uuid }
+                            quantity: { type: integer }
+      responses: { '201': { description: Batch created } }
+  /admin/purchases/{id}/receive:
+    patch:
+      summary: Receive stock for a draft GRN
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                warehouseId: { type: string, format: uuid }
+                serials: { type: array, items: { type: string } }
+      responses: { '200': { description: Batch received } }
+  /supplier-returns:
+    get:
+      summary: List supplier claims
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: supplierId, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: search, in: query, schema: { type: string } }
+      responses: { '200': { description: Claims } }
+    post:
+      summary: Create supplier claim from unclaimed defective returns
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [supplierId]
+              properties:
+                supplierId: { type: string, format: uuid }
+                returnIds: { type: array, items: { type: string, format: uuid } }
+                notes: { type: string }
+      responses: { '201': { description: Claim created } }
+  /supplier-returns/{id}/status:
+    patch:
+      summary: Advance supplier claim status
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [DRAFT, SENT, ACCEPTED, CREDIT_NOTE_RECEIVED, REPLACED, REJECTED] }
+                actualCredit: { type: number }
+                note: { type: string }
+      responses: { '200': { description: Updated claim } }
+  /admin/reports/returns:
+    get:
+      summary: Returns, refunds, defect rates and supplier recovery report
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date } }
+        - { name: to, in: query, schema: { type: string, format: date } }
+      responses: { '200': { description: Report } }
+  /uploads:
+    post:
+      summary: Upload return-evidence photo (folder=returns)
+      parameters:
+        - { name: folder, in: query, required: true, schema: { type: string, enum: [returns] } }
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: { type: string, format: binary }
+      responses: { '201': { description: Uploaded URL } }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    CreateReturn:
+      type: object
+      required: [saleItemId, reason]
+      properties:
+        saleItemId: { type: string, format: uuid }
+        saleId: { type: string, format: uuid }
+        customerId: { type: string, format: uuid, description: Staff only }
+        quantity: { type: integer, default: 1 }
+        reason: { type: string, enum: [DEFECTIVE, WRONG_ITEM, DAMAGED_IN_TRANSIT, NOT_AS_DESCRIBED, CHANGED_MIND, WARRANTY] }
+        description: { type: string }
+        photos: { type: array, items: { type: string }, maxItems: 6 }
+        requestedResolution: { type: string, enum: [REFUND, REPLACEMENT, STORE_CREDIT, REPAIR] }
+        serialNo: { type: string }
+        supplierId: { type: string, format: uuid }
+        stockLotId: { type: string, format: uuid }
