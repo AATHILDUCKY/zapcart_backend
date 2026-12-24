@@ -12,6 +12,8 @@ APP_NAME="zapcart-backend"
 LOG_DIR="$APP_DIR/logs"
 ENV_FILE="$APP_DIR/.env"
 EXAMPLE_ENV="$APP_DIR/.env.example"
+ECOSYSTEM_FILE="$APP_DIR/ecosystem.config.cjs"
+PM2_HOME="${PM2_HOME:-$HOME/.pm2}"
 
 log()  { printf '\n\033[1;34m[deploy]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[deploy] WARN:\033[0m %s\n' "$*" >&2; }
@@ -289,41 +291,59 @@ fi
 
 # ---------------------------------------------------------------- application
 log "Installing Node.js dependencies"
+# Include dev dependencies: Nest CLI, Prisma, ts-node (seed) and PM2 are needed.
 if [[ -f package-lock.json ]]; then
-  npm ci
+  npm ci --include=dev
 else
-  npm install
+  npm install --include=dev
 fi
 
 log "Generating Prisma client"
-npx prisma generate
+./node_modules/.bin/prisma generate
 
-log "Running database migrations"
-npm run prisma:migrate
-
-if [[ -z "$ENV_ADMIN_USERNAME" || -z "$ENV_ADMIN_EMAIL" ]]; then
-  warn "ADMIN_USERNAME / ADMIN_EMAIL are not set in .env; seed will use its defaults or fail."
+if [[ "${SKIP_MIGRATIONS:-0}" != "1" ]]; then
+  log "Running database migrations"
+  npm run prisma:migrate
 fi
 
-log "Seeding admin user and sample data"
-npm run prisma:seed
+if [[ "${SKIP_SEED:-0}" != "1" ]]; then
+  if [[ -z "$ENV_ADMIN_USERNAME" || -z "$ENV_ADMIN_EMAIL" ]]; then
+    warn "ADMIN_USERNAME / ADMIN_EMAIL are not set in .env; seed will use its defaults or fail."
+  fi
+  log "Seeding admin user and sample data"
+  npm run prisma:seed
+fi
 
 log "Building backend"
-npm run build
+NODE_ENV=production npm run build
 
 # ---------------------------------------------------------------- PM2
 log "Starting backend with PM2"
 mkdir -p "$LOG_DIR"
 PM2="$APP_DIR/node_modules/.bin/pm2"
 [[ -x "$PM2" ]] || die "PM2 binary not found at $PM2"
+[[ -f "$ECOSYSTEM_FILE" ]] || die "PM2 config not found at $ECOSYSTEM_FILE"
 
-if "$PM2" describe "$APP_NAME" >/dev/null 2>&1; then
-  "$PM2" restart "$APP_NAME" --update-env
-else
-  "$PM2" start "$APP_DIR/dist/main.js" --name "$APP_NAME" --cwd "$APP_DIR" \
-    --output "$LOG_DIR/backend-out.log" --error "$LOG_DIR/backend-error.log"
+export PM2_HOME
+export PM2_MAX_MEMORY="${PM2_MAX_MEMORY:-700M}"
+
+# startOrRestart keeps the ecosystem config as the source of truth and applies
+# updated environment variables without creating duplicate PM2 processes.
+"$PM2" startOrRestart "$ECOSYSTEM_FILE" --update-env
+"$PM2" save --force >/dev/null 2>&1 || true
+
+# Best-effort boot startup registration (systemd). Never fail deployment here.
+if command -v systemctl >/dev/null 2>&1 && [[ "${SKIP_PM2_STARTUP:-0}" != "1" ]]; then
+  STARTUP_USER="${SUDO_USER:-${USER:-$(id -un)}}"
+  STARTUP_HOME="$(getent passwd "$STARTUP_USER" 2>/dev/null | cut -d: -f6 || true)"
+  [[ -z "$STARTUP_HOME" ]] && STARTUP_HOME="$HOME"
+  if [[ -n "$SUDO" ]]; then
+    $SUDO env PATH="$PATH" PM2_HOME="$PM2_HOME" \
+      "$PM2" startup systemd -u "$STARTUP_USER" --hp "$STARTUP_HOME" >/dev/null 2>&1 || true
+  else
+    "$PM2" startup systemd -u "$STARTUP_USER" --hp "$STARTUP_HOME" >/dev/null 2>&1 || true
+  fi
 fi
-"$PM2" save >/dev/null 2>&1 || true
 
 # ---------------------------------------------------------------- health check
 HEALTH_HOST="$ENV_HOST"
@@ -356,8 +376,10 @@ Zapcart backend deployed
   Admin user: ${ENV_ADMIN_USERNAME:-<from seed default>}
   Admin email:${ENV_ADMIN_EMAIL:-<from seed default>}
   Database:   ${DB_USER}@${DB_HOST}:${DB_PORT}/${DB_NAME}
+  PM2 config: $ECOSYSTEM_FILE (max memory $PM2_MAX_MEMORY)
   Logs:       $LOG_DIR/backend-out.log
   PM2 status: $PM2 status
   PM2 logs:   $PM2 logs $APP_NAME
+  Redeploy:   SKIP_MIGRATIONS=1 SKIP_SEED=1 ./deploy.sh
 ------------------------------------------------------------
 EOF
