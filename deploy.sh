@@ -380,6 +380,7 @@ Zapcart backend deployed
   Logs:       $LOG_DIR/backend-out.log
   PM2 status: $PM2 status
   PM2 logs:   $PM2 logs $APP_NAME
+  Update:     ./update-production.sh   (git pull + deps + migrate + build + restart)
   Redeploy:   SKIP_MIGRATIONS=1 SKIP_SEED=1 ./deploy.sh
 ------------------------------------------------------------
 EOF
