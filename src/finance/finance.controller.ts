@@ -199,6 +199,7 @@ export class AdminFinanceController {
 
 /** Read-only member view: investments and reinvestments are posted by finance/admin routes only. */
 @Controller('investor')
+@Roles(Role.INVESTOR)
 export class InvestorController {
   constructor(private readonly financeService: FinanceService) {}
 

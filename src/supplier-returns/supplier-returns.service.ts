@@ -83,8 +83,12 @@ export class SupplierReturnsService {
     return `RTV-${Date.now().toString(36).toUpperCase()}`;
   }
 
-  async create(dto: CreateSupplierReturnDto, actor: { id: string; role: Role }, req: ReqMeta) {
-    if (!([Role.ADMIN, Role.STAFF] as Role[]).includes(actor.role)) {
+  private hasRole(actor: { role: Role; capabilities?: Role[] }, ...roles: Role[]) {
+    return roles.includes(actor.role) || roles.some((role) => actor.capabilities?.includes(role));
+  }
+
+  async create(dto: CreateSupplierReturnDto, actor: { id: string; role: Role; capabilities?: Role[] }, req: ReqMeta) {
+    if (!this.hasRole(actor, Role.ADMIN, Role.STAFF)) {
       throw new ForbiddenException('Only staff or administrators can create supplier claims.');
     }
     const supplier = await this.prisma.supplier.findUnique({ where: { id: dto.supplierId } });
@@ -222,8 +226,13 @@ export class SupplierReturnsService {
     return this.serializeClaim(row);
   }
 
-  async updateStatus(id: string, dto: UpdateSupplierReturnStatusDto, actor: { id: string; role: Role }, req: ReqMeta) {
-    if (!([Role.ADMIN, Role.STAFF] as Role[]).includes(actor.role)) {
+  async updateStatus(
+    id: string,
+    dto: UpdateSupplierReturnStatusDto,
+    actor: { id: string; role: Role; capabilities?: Role[] },
+    req: ReqMeta,
+  ) {
+    if (!this.hasRole(actor, Role.ADMIN, Role.STAFF)) {
       throw new ForbiddenException('Only staff or administrators can update supplier claims.');
     }
     const existing = await this.prisma.supplierReturn.findUnique({ where: { id } });

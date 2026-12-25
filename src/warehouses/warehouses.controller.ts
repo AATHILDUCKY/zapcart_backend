@@ -29,7 +29,7 @@ export class WarehousesController {
 }
 
 @Controller('admin/warehouses')
-@Roles(Role.ADMIN, Role.STAFF)
+@Roles(Role.ADMIN, Role.STAFF, Role.PRODUCT_MANAGER)
 export class AdminWarehousesController {
   constructor(private readonly warehousesService: WarehousesService) {}
 

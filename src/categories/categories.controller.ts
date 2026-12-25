@@ -27,6 +27,12 @@ export class CategoriesController {
     return this.categoriesService.listPublic();
   }
 
+  /** Signed-in admins, product managers and store owners can add a category while editing a product. */
+  @Post()
+  create(@Body() dto: CreateCategoryDto, @CurrentUser('id') actorId: string, @Req() req: Request) {
+    return this.categoriesService.create(dto, actorId, req);
+  }
+
   @Public()
   @Get(':slug')
   findOne(@Param('slug') slug: string) {

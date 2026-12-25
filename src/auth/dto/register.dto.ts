@@ -1,4 +1,4 @@
-import { IsEmail, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class RegisterDto {
   @IsEmail({}, { message: 'Please enter a valid email address.' })
@@ -18,8 +18,10 @@ export class RegisterDto {
   })
   password!: string;
 
-  @IsOptional()
   @IsString()
   @MaxLength(30)
-  phone?: string;
+  @Matches(/^[+0-9()\-\s]{7,30}$/, {
+    message: 'Please enter a valid phone number.',
+  })
+  phone!: string;
 }

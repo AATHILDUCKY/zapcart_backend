@@ -1,5 +1,17 @@
-import { IsArray, IsBoolean, IsEmail, IsEnum, IsNumber, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsIn, IsNumber, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { Role } from '@prisma/client';
+
+const USER_ROLES: Role[] = [
+  'CUSTOMER',
+  'SELLER',
+  'STAFF',
+  'PRODUCT_MANAGER',
+  'CUSTOMER_SUPPORT',
+  'ADMIN',
+  'DELIVERY',
+  'INVESTOR',
+  'FINANCE',
+];
 
 export class EmailTestDto {
   @IsEmail({}, { message: 'Please enter a valid recipient email address.' })
@@ -28,7 +40,7 @@ export class UpdateCustomerDto {
   isActive?: boolean;
 
   @IsOptional()
-  @IsEnum(Role)
+  @IsIn(USER_ROLES)
   role?: Role;
 }
 
@@ -53,12 +65,12 @@ export class CreateAdminUserDto {
   phone?: string;
 
   @IsOptional()
-  @IsEnum(Role)
+  @IsIn(USER_ROLES)
   role?: Role;
 
   @IsOptional()
   @IsArray()
-  @IsEnum(Role, { each: true })
+  @IsIn(USER_ROLES, { each: true })
   capabilities?: Role[];
 
   @IsOptional()
@@ -103,12 +115,12 @@ export class UpdateAdminUserDto {
   isActive?: boolean;
 
   @IsOptional()
-  @IsEnum(Role)
+  @IsIn(USER_ROLES)
   role?: Role;
 
   @IsOptional()
   @IsArray()
-  @IsEnum(Role, { each: true })
+  @IsIn(USER_ROLES, { each: true })
   capabilities?: Role[];
 
   @IsOptional()

@@ -82,9 +82,12 @@ export class SellerService {
           platformPercentage,
         },
       });
-      // Anyone can open a store — upgrade a customer account to seller.
+      // Anyone can open a store — add the seller role while preserving other roles.
+      const nextRoles = Array.from(new Set([...owner.roles, Role.SELLER]));
       if (owner.role === Role.CUSTOMER) {
-        await tx.user.update({ where: { id: ownerId }, data: { role: Role.SELLER } });
+        await tx.user.update({ where: { id: ownerId }, data: { role: Role.SELLER, roles: nextRoles } });
+      } else if (!owner.roles.includes(Role.SELLER)) {
+        await tx.user.update({ where: { id: ownerId }, data: { roles: nextRoles } });
       }
       return created;
     });

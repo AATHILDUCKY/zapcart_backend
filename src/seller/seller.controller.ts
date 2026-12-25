@@ -10,16 +10,18 @@ import {
   Query,
   Req,
 } from '@nestjs/common';
+import { Role } from '@prisma/client';
 import { Request } from 'express';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
-import { MainAdminOnly } from '../common/decorators/roles.decorator';
+import { MainAdminOnly, Roles } from '../common/decorators/roles.decorator';
 import { AddProductStockDto, CreateProductDto, UpdateProductDto } from '../products/dto/product.dto';
 import { CreateShopDto, UpdateShopDto } from '../shops/dto/shop.dto';
 import { SellerService } from './seller.service';
 
-// Any authenticated user can open a store; creating one upgrades a customer
-// account to SELLER so they can manage their shop, products and orders.
+// Seller workspace routes require the SELLER capability (granted by owning a
+// shop). The main administrator may still create the initial store.
 @Controller('seller')
+@Roles(Role.SELLER)
 export class SellerController {
   constructor(private readonly sellerService: SellerService) {}
 
@@ -33,6 +35,7 @@ export class SellerController {
     return this.sellerService.getShopForOwner(ownerId);
   }
 
+  @Roles(Role.SELLER, Role.ADMIN)
   @MainAdminOnly()
   @Post('shop')
   createShop(@CurrentUser('id') ownerId: string, @Body() dto: CreateShopDto, @Req() req: Request) {

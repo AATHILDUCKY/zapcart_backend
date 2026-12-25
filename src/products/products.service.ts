@@ -99,7 +99,6 @@ export const listInclude = {
     },
   },
   shop: { select: { id: true, name: true, slug: true, logoUrl: true, status: true } },
-  reviews: { where: { isApproved: true }, select: { rating: true } },
 } satisfies Prisma.ProductInclude;
 
 export type ProductListRow = Prisma.ProductGetPayload<{ include: typeof listInclude }>;
@@ -511,6 +510,21 @@ export class ProductsService {
     return stats;
   }
 
+  /**
+   * Serializes a product list using one batched review-stats query instead of
+   * loading every approved review row for each product.
+   */
+  private async serializeProductListWithStats(
+    products: ProductListRow[],
+    options?: { includeCost?: boolean },
+  ): Promise<SerializedProduct[]> {
+    if (products.length === 0) return [];
+    const stats = await this.reviewStatsFor(products.map((product) => product.id));
+    return products.map((product) =>
+      this.serializeProductList(product, { ...options, stats: stats.get(product.id) }),
+    );
+  }
+
   serializeProduct(
     product: ProductDetail,
     stats?: { rating: number; reviewCount: number; distribution: Record<string, number> },
@@ -641,7 +655,10 @@ export class ProductsService {
    */
   serializeProductList(
     product: ProductListRow,
-    options?: { includeCost?: boolean },
+    options?: {
+      includeCost?: boolean;
+      stats?: { rating: number; reviewCount: number; distribution: Record<string, number> };
+    },
   ): SerializedProduct {
     const baseRows = product.inventory.filter((row) => row.variantId === null);
     const baseInventory = this.primaryInventoryRow(baseRows);
@@ -676,19 +693,10 @@ export class ProductsService {
         ? Math.min(...activeVariantRows.map((variant) => variant.lowStockThreshold))
         : threshold;
 
-    const reviewCount = product.reviews.length;
-    const rating =
-      reviewCount > 0
-        ? Math.round((product.reviews.reduce((sum, review) => sum + review.rating, 0) / reviewCount) * 10) / 10
-        : 0;
-    const reviewDistribution = product.reviews.reduce<Record<string, number>>(
-      (acc, review) => {
-        const key = String(review.rating);
-        acc[key] = (acc[key] ?? 0) + 1;
-        return acc;
-      },
-      { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 },
-    );
+    const reviewCount = options?.stats?.reviewCount ?? 0;
+    const rating = options?.stats?.rating ?? 0;
+    const reviewDistribution = options?.stats?.distribution ??
+      { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0 };
 
     return {
       id: product.id,
@@ -923,6 +931,9 @@ export class ProductsService {
       case 'newest':
         orderSql = Prisma.sql`"createdAt" DESC`;
         break;
+      case 'discount':
+        orderSql = Prisma.sql`(CASE WHEN "compareAtPrice" IS NOT NULL AND "compareAtPrice" > "price" THEN ("compareAtPrice" - "price") / "compareAtPrice" ELSE 0 END) DESC, hybrid_score DESC, "isFeatured" DESC`;
+        break;
       default:
         orderSql = Prisma.sql`hybrid_score DESC, "isFeatured" DESC, "createdAt" DESC`;
     }
@@ -1055,7 +1066,8 @@ export class ProductsService {
       where: { id: { in: rows.map((row) => row.id) } },
       include: listInclude,
     });
-    const byId = new Map(products.map((product) => [product.id, this.serializeProductList(product)]));
+    const serialized = await this.serializeProductListWithStats(products);
+    const byId = new Map(serialized.map((product) => [product.id, product]));
     const items = rows
       .map((row) => byId.get(row.id))
       .filter((product): product is SerializedProduct => Boolean(product));
@@ -1110,8 +1122,7 @@ export class ProductsService {
       },
       include: listInclude,
     });
-    const serialized = products
-      .map((product) => this.serializeProductList(product))
+    const serialized = (await this.serializeProductListWithStats(products))
       .sort((a, b) => this.compareProducts(a, b, 'relevance', scoreMap));
 
     return { items: serialized.slice(0, take).map(slim), total: matched.length, query };
@@ -1167,6 +1178,13 @@ export class ProductsService {
     return where;
   }
 
+  /** Whole-percent price cut when compare-at price is above selling price, else 0. */
+  private discountPercent(product: SerializedProduct): number {
+    const compare = product.compareAtPrice;
+    if (compare == null || compare <= product.price || compare <= 0) return 0;
+    return Math.round(((compare - product.price) / compare) * 100);
+  }
+
   private compareProducts(
     a: SerializedProduct,
     b: SerializedProduct,
@@ -1184,6 +1202,12 @@ export class ProductsService {
         return b.rating - a.rating || b.reviewCount - a.reviewCount;
       case 'newest':
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      case 'discount':
+        return (
+          this.discountPercent(b) - this.discountPercent(a) ||
+          Number(b.isFeatured) - Number(a.isFeatured) ||
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
       case 'featured':
         return Number(b.isFeatured) - Number(a.isFeatured) || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       default:
@@ -1253,8 +1277,7 @@ export class ProductsService {
         where,
         include: listInclude,
       });
-      const serialized = products
-        .map((product) => this.serializeProductList(product))
+      const serialized = (await this.serializeProductListWithStats(products))
         .sort((a, b) => this.compareProducts(a, b, sort, scoreMap));
       return {
         items: serialized.slice(skip, skip + limit),
@@ -1269,10 +1292,21 @@ export class ProductsService {
       };
     }
 
-    if (sort === 'rating') {
-      const products = await this.prisma.product.findMany({ where, include: listInclude, take: 500 });
-      const serialized = products
-        .map((product) => this.serializeProductList(product))
+    // Discount sorting and on-sale filtering compare two price columns, which
+    // Prisma filters cannot express directly; rank the candidate set in memory.
+    const onSaleOnly = query.onSale === 'true';
+    if (sort === 'rating' || sort === 'discount' || onSaleOnly) {
+      const products = await this.prisma.product.findMany({
+        where: onSaleOnly
+          ? { ...where, compareAtPrice: { not: null } }
+          : where,
+        include: listInclude,
+        take: 500,
+      });
+      const serialized = (await this.serializeProductListWithStats(products))
+        .filter((product) =>
+          sort === 'discount' || onSaleOnly ? this.discountPercent(product) > 0 : true,
+        )
         .sort((a, b) => this.compareProducts(a, b, sort));
       return {
         items: serialized.slice(skip, skip + limit),
@@ -1297,7 +1331,7 @@ export class ProductsService {
     ]);
 
     return {
-      items: products.map((product) => this.serializeProductList(product)),
+      items: await this.serializeProductListWithStats(products),
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
@@ -1315,7 +1349,7 @@ export class ProductsService {
       orderBy: [{ createdAt: 'desc' }],
       take,
     });
-    return products.map((product) => this.serializeProductList(product));
+    return this.serializeProductListWithStats(products);
   }
 
   async findOne(identifier: string, isAdmin = false, options?: { shopId?: string | null }) {
@@ -1464,8 +1498,7 @@ export class ProductsService {
         orderBy: { createdAt: 'desc' },
         take: 1000,
       });
-      const low = products
-        .map((product) => this.serializeProductList(product, { includeCost: true }))
+      const low = (await this.serializeProductListWithStats(products, { includeCost: true }))
         .filter((product) => product.stock <= product.lowStockThreshold);
       return {
         items: low.slice(skip, skip + limit),
@@ -1484,9 +1517,7 @@ export class ProductsService {
       }),
     ]);
     return {
-      items: products.map((product) =>
-        this.serializeProductList(product, { includeCost: true }),
-      ),
+      items: await this.serializeProductListWithStats(products, { includeCost: true }),
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
@@ -1727,7 +1758,7 @@ export class ProductsService {
     }
   }
 
-  async create(dto: CreateProductDto, actorId: string, req: ActorMeta, options?: { shopId?: string | null }) {
+  async create(dto: CreateProductDto, actorId: string, req: ActorMeta, options?: { shopId?: string | null; canFeature?: boolean }) {
     const category = await this.prisma.category.findUnique({ where: { id: dto.categoryId } });
     if (!category) throw new BadRequestException('Selected category does not exist.');
     if (dto.brandId) {
@@ -1785,7 +1816,7 @@ export class ProductsService {
           compareAtPrice: dto.compareAtPrice ?? null,
           costPrice: dto.costPrice ?? null,
           isActive: dto.isActive ?? true,
-          isFeatured: options?.shopId ? false : (dto.isFeatured ?? false),
+          isFeatured: options?.canFeature ? (dto.isFeatured ?? false) : false,
           tags: (dto.tags ?? []).map((tag) => sanitizeText(tag, 40)).filter(Boolean).slice(0, 20),
           specifications: (this.normalizeSpecs(dto.specifications) ?? []) as unknown as Prisma.InputJsonValue,
           weight: dto.weight ?? null,
@@ -1898,7 +1929,7 @@ export class ProductsService {
     return this.findOne(product.id, true, options);
   }
 
-  async update(id: string, dto: UpdateProductDto, actorId: string, req: ActorMeta, options?: { shopId?: string | null }) {
+  async update(id: string, dto: UpdateProductDto, actorId: string, req: ActorMeta, options?: { shopId?: string | null; canFeature?: boolean }) {
     const existing = await this.prisma.product.findUnique({
       where: { id },
       include: { variants: { include: { inventory: true } }, inventory: true },
@@ -1975,7 +2006,7 @@ export class ProductsService {
       if (dto.compareAtPrice !== undefined) data.compareAtPrice = dto.compareAtPrice ?? null;
       if (dto.costPrice !== undefined) data.costPrice = dto.costPrice ?? null;
       if (dto.isActive !== undefined) data.isActive = dto.isActive;
-      if (dto.isFeatured !== undefined && !options?.shopId) data.isFeatured = dto.isFeatured;
+      if (dto.isFeatured !== undefined && options?.canFeature) data.isFeatured = dto.isFeatured;
       if (dto.tags !== undefined) {
         data.tags = dto.tags.map((tag) => sanitizeText(tag, 40)).filter(Boolean).slice(0, 20);
       }

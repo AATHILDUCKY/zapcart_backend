@@ -84,9 +84,9 @@ export class SupportController {
   }
 }
 
-/** Support portal workspace for ADMIN / STAFF. */
+/** Support portal workspace for ADMIN / STAFF / CUSTOMER_SUPPORT. */
 @Controller('admin/support')
-@Roles(Role.ADMIN, Role.STAFF)
+@Roles(Role.ADMIN, Role.STAFF, Role.CUSTOMER_SUPPORT)
 export class AdminSupportController {
   constructor(private readonly supportService: SupportService) {}
 

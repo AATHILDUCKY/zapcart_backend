@@ -29,8 +29,8 @@ export function paymentMethodToRefundMethod(method: string | null | undefined): 
   return RefundMethod.CASH;
 }
 
-export function canApproveRefundAboveThreshold(user: { role: Role }): boolean {
-  return user.role === Role.ADMIN;
+export function canApproveRefundAboveThreshold(user: { role: Role; capabilities?: Role[] }): boolean {
+  return user.role === Role.ADMIN || Boolean(user.capabilities?.includes(Role.ADMIN));
 }
 
 @Injectable()

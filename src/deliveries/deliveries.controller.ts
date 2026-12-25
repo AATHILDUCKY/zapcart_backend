@@ -135,12 +135,12 @@ export class AdminDeliveriesController {
 }
 
 @Controller('delivery')
+@Roles(Role.DELIVERY)
 export class DeliveryController {
   constructor(private readonly deliveriesService: DeliveriesService) {}
 
-  // Reads are open to any signed-in member: members without delivery access
-  // get an empty payload + deliveryAccess.enabled = false so the app can show
-  // a calm "ask the admin for access" screen.
+  // Every courier route requires delivery access granted by an administrator
+  // (or the DELIVERY role). Members without access are rejected with 403.
   @Get('assignments')
   assignments(@CurrentUser('id') userId: string, @Query('status') status?: string) {
     return this.deliveriesService.partnerAssignments(userId, status);
@@ -151,8 +151,6 @@ export class DeliveryController {
     return this.deliveriesService.listClaims(userId);
   }
 
-  // Everything below requires delivery access granted by an administrator.
-  @Roles(Role.DELIVERY)
   @Patch('availability')
   availability(@CurrentUser('id') userId: string, @Body('available', ParseBoolPipe) available: boolean) {
     return this.deliveriesService.availability(userId, available);

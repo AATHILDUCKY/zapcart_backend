@@ -542,12 +542,13 @@ export class DeliveriesService {
       include: { deliveryPartner: true },
     });
     if (!user || !user.isActive) throw new ForbiddenException('An active member account is required for deliveries.');
-    const accessGranted = user.role === Role.DELIVERY || Boolean(user.deliveryPartner?.isActive);
+    const hasDeliveryRole = user.role === Role.DELIVERY || user.roles.includes(Role.DELIVERY);
+    const accessGranted = hasDeliveryRole || Boolean(user.deliveryPartner?.isActive);
     if (!accessGranted) {
       throw new ForbiddenException('Delivery access is not enabled for your account. Ask an administrator to grant delivery access.');
     }
     if (user.deliveryPartner) {
-      if (!user.deliveryPartner.isActive && user.role !== Role.DELIVERY) {
+      if (!user.deliveryPartner.isActive && !hasDeliveryRole) {
         throw new ForbiddenException('Delivery access is not enabled for your account.');
       }
       if (options.available !== undefined && user.deliveryPartner.available !== options.available) {
@@ -576,7 +577,11 @@ export class DeliveriesService {
       where: {
         isActive: true,
         id: { not: currentUserId },
-        OR: [{ role: Role.DELIVERY }, { deliveryPartner: { is: { isActive: true } } }],
+        OR: [
+          { role: Role.DELIVERY },
+          { roles: { has: Role.DELIVERY } },
+          { deliveryPartner: { is: { isActive: true } } },
+        ],
       },
       orderBy: [{ name: 'asc' }],
       take: 200,
@@ -966,11 +971,14 @@ export class DeliveriesService {
   async partnerAssignments(userId: string, status?: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { isActive: true, role: true, name: true, deliveryPartner: true },
+      select: { isActive: true, role: true, roles: true, name: true, deliveryPartner: true },
     });
     if (!user?.isActive) return { partner: null, assignments: [], claims: [], deliveryAccess: { enabled: false, reason: 'inactive' } };
     const partner = user.deliveryPartner;
-    const enabled = user.role === Role.DELIVERY || Boolean(partner?.isActive);
+    const enabled =
+      user.role === Role.DELIVERY ||
+      user.roles.includes(Role.DELIVERY) ||
+      Boolean(partner?.isActive);
     if (!partner || !enabled) {
       return {
         partner: null,

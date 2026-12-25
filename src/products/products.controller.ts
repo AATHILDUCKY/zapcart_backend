@@ -1,7 +1,9 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   ParseUUIDPipe,
@@ -74,48 +76,122 @@ export class SearchController {
   }
 }
 
+type AdminProductsActor = { id: string; role: Role; capabilities?: Role[] };
+
 @Controller('admin/products')
-@Roles(Role.ADMIN, Role.STAFF)
+@Roles(Role.ADMIN, Role.STAFF, Role.PRODUCT_MANAGER)
 export class AdminProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
+  private isAdminActor(actor: AdminProductsActor) {
+    return actor.role === Role.ADMIN || (actor.capabilities ?? []).includes(Role.ADMIN);
+  }
+
+  /**
+   * Admin workspace can scope product management by store:
+   * - no shopId / "official" -> ZapCart official store (default for staff/product managers)
+   * - "all" (list only) -> every store
+   * - partner shop UUID -> that partner store (admin capability only)
+   */
+  private resolveShopScope(
+    actor: AdminProductsActor,
+    shopId: string | undefined,
+    { allowAll = false }: { allowAll?: boolean } = {},
+  ): { shopId?: string | null } {
+    const raw = (shopId ?? '').trim();
+    if (!raw || raw === 'official') return { shopId: null };
+    if (!this.isAdminActor(actor)) {
+      throw new ForbiddenException('Only an administrator can manage partner store products.');
+    }
+    if (raw === 'all') {
+      if (!allowAll) throw new BadRequestException('Choose a specific store for this action.');
+      return { shopId: undefined };
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) {
+      throw new BadRequestException('Invalid store id.');
+    }
+    return { shopId: raw };
+  }
+
   @Get()
-  findAll(@Query() query: Record<string, string | undefined>) {
-    return this.productsService.listAdmin(query, { shopId: null });
+  findAll(
+    @Query() query: Record<string, string | undefined>,
+    @CurrentUser() actor: AdminProductsActor,
+  ) {
+    const scope = this.resolveShopScope(actor, query.shopId, { allowAll: true });
+    return this.productsService.listAdmin(
+      { ...query, shopId: scope.shopId ?? undefined },
+      scope,
+    );
   }
 
   @Get(':id')
-  findOne(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.productsService.findOne(id, true, { shopId: null });
+  findOne(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query('shopId') shopId: string | undefined,
+    @CurrentUser() actor: AdminProductsActor,
+  ) {
+    return this.productsService.findOne(id, true, this.resolveShopScope(actor, shopId));
   }
 
   @Post()
-  create(@Body() dto: CreateProductDto, @CurrentUser('id') actorId: string, @Req() req: Request) {
-    return this.productsService.create(dto, actorId, req, { shopId: null });
+  create(
+    @Body() dto: CreateProductDto,
+    @Query('shopId') shopId: string | undefined,
+    @CurrentUser() actor: AdminProductsActor,
+    @Req() req: Request,
+  ) {
+    const scope = this.resolveShopScope(actor, shopId);
+    return this.productsService.create(dto, actor.id, req, {
+      shopId: scope.shopId ?? null,
+      canFeature: this.isAdminActor(actor),
+    });
   }
 
   @Patch(':id')
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateProductDto,
-    @CurrentUser('id') actorId: string,
+    @Query('shopId') shopId: string | undefined,
+    @CurrentUser() actor: AdminProductsActor,
     @Req() req: Request,
   ) {
-    return this.productsService.update(id, dto, actorId, req, { shopId: null });
+    const scope = this.resolveShopScope(actor, shopId);
+    return this.productsService.update(id, dto, actor.id, req, {
+      shopId: scope.shopId ?? null,
+      canFeature: this.isAdminActor(actor),
+    });
   }
 
   @Post(':id/stock')
   addStock(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: AddProductStockDto,
-    @CurrentUser('id') actorId: string,
+    @Query('shopId') shopId: string | undefined,
+    @CurrentUser() actor: AdminProductsActor,
     @Req() req: Request,
   ) {
-    return this.productsService.addStock(id, dto, actorId, req, { shopId: null });
+    return this.productsService.addStock(
+      id,
+      dto,
+      actor.id,
+      req,
+      this.resolveShopScope(actor, shopId),
+    );
   }
 
   @Delete(':id')
-  remove(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser('id') actorId: string, @Req() req: Request) {
-    return this.productsService.remove(id, actorId, req, { shopId: null });
+  remove(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query('shopId') shopId: string | undefined,
+    @CurrentUser() actor: AdminProductsActor,
+    @Req() req: Request,
+  ) {
+    return this.productsService.remove(
+      id,
+      actor.id,
+      req,
+      this.resolveShopScope(actor, shopId),
+    );
   }
 }

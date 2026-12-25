@@ -40,7 +40,7 @@ import {
 } from './returns.state';
 
 type ReqMeta = { ip?: string; headers?: Record<string, unknown> };
-type Actor = { id: string; role: Role; isMainAdmin?: boolean };
+type Actor = { id: string; role: Role; capabilities?: Role[]; isMainAdmin?: boolean };
 
 const returnListInclude = {
   sale: { select: { id: true, orderNumber: true, status: true, paymentStatus: true, totalAmount: true, currency: true, createdAt: true } },
@@ -63,8 +63,16 @@ export class ReturnsService {
     @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
-  private isStaff(actor: Pick<Actor, 'role'>) {
-    return actor.role === Role.ADMIN || actor.role === Role.STAFF;
+  private hasRole(actor: Pick<Actor, 'role' | 'capabilities'>, ...roles: Role[]) {
+    return roles.includes(actor.role) || roles.some((role) => actor.capabilities?.includes(role));
+  }
+
+  private isStaff(actor: Pick<Actor, 'role' | 'capabilities'>) {
+    return this.hasRole(actor, Role.ADMIN, Role.STAFF);
+  }
+
+  private isFinance(actor: Pick<Actor, 'role' | 'capabilities'>) {
+    return this.hasRole(actor, Role.FINANCE);
   }
 
   private returnWindowDays(): number {
@@ -312,7 +320,7 @@ export class ReturnsService {
   }
 
   async eligibleItems(query: Record<string, string | undefined>, actor: Actor) {
-    const staff = this.isStaff(actor) || actor.role === Role.FINANCE;
+    const staff = this.isStaff(actor) || this.isFinance(actor);
     const where: Prisma.OrderWhereInput = {
       status: { in: ['DELIVERED', 'SHIPPED'] },
       ...(staff ? {} : { userId: actor.id }),
@@ -373,7 +381,7 @@ export class ReturnsService {
     const { page, limit, skip } = parsePagination(query.page, query.limit, 20, 100);
     const where: Prisma.ReturnRequestWhereInput = {};
     const and: Prisma.ReturnRequestWhereInput[] = [];
-    if (!this.isStaff(actor) && actor.role !== Role.FINANCE) {
+    if (!this.isStaff(actor) && !this.isFinance(actor)) {
       and.push({ customerId: actor.id });
     } else if (query.customerId) {
       and.push({ customerId: query.customerId });
@@ -425,7 +433,7 @@ export class ReturnsService {
       }),
       this.prisma.returnRequest.groupBy({
         by: ['status'],
-        where: { ...(this.isStaff(actor) || actor.role === Role.FINANCE ? {} : { customerId: actor.id }) },
+        where: { ...(this.isStaff(actor) || this.isFinance(actor) ? {} : { customerId: actor.id }) },
         _count: { _all: true },
       }),
     ]);
@@ -467,7 +475,7 @@ export class ReturnsService {
       },
     });
     if (!row) throw new NotFoundException('Return request not found.');
-    if (!this.isStaff(actor) && actor.role !== Role.FINANCE && row.customerId !== actor.id) {
+    if (!this.isStaff(actor) && !this.isFinance(actor) && row.customerId !== actor.id) {
       throw new ForbiddenException('You do not have access to this return.');
     }
     const [supplier, purchaseBatch, stockLot, actorRows, serialUnit] = await Promise.all([

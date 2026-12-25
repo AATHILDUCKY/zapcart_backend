@@ -296,13 +296,39 @@ test('paid checkout, rotation, expenses, distributions, payouts, reinvestment an
   const investorList = await adminService.listUsers({ role: 'INVESTOR' });
   assert.ok(investorList.items.some((item) => item.email === 'multi@example.test'));
   await assert.rejects(adminService.updateUser(multi.id, { capabilities: [Role.DELIVERY, Role.INVESTOR] }, admin.id, {}), /managed in Finance/);
+  // One member can hold multiple roles; all selected roles are stored and exposed as capabilities.
   const boss = await adminService.createUser({
     email: 'boss@example.test', name: 'Boss Member', password: 'Password123!',
-    capabilities: [Role.DELIVERY, Role.ADMIN],
+    capabilities: [Role.DELIVERY, Role.ADMIN, Role.FINANCE],
   }, admin.id, {});
   assert.equal(boss.role, Role.ADMIN);
-  assert.ok(await db.deliveryPartner.findUnique({ where: { userId: boss.id } }));
+  assert.deepEqual(
+    [...boss.capabilities].sort(),
+    [Role.ADMIN, Role.DELIVERY, Role.FINANCE].sort(),
+  );
+  assert.equal((await db.deliveryPartner.findUniqueOrThrow({ where: { userId: boss.id } })).isActive, true);
+  assert.deepEqual(
+    [...(await db.user.findUniqueOrThrow({ where: { id: boss.id } })).roles].sort(),
+    [Role.ADMIN, Role.DELIVERY, Role.FINANCE].sort(),
+  );
   await assert.rejects(adminService.updateUser(boss.id, { capabilities: [Role.DELIVERY] }, admin.id, {}), /active administrator/);
+  const multiWorkspace = await adminService.createUser({
+    email: 'multi-workspace@example.test', name: 'Multi Workspace', password: 'Password123!',
+    capabilities: [Role.STAFF, Role.FINANCE, Role.CUSTOMER_SUPPORT, Role.PRODUCT_MANAGER, Role.SELLER, Role.DELIVERY],
+  }, admin.id, {});
+  assert.equal(multiWorkspace.role, Role.FINANCE);
+  assert.deepEqual(
+    [...multiWorkspace.capabilities].sort(),
+    [Role.STAFF, Role.FINANCE, Role.CUSTOMER_SUPPORT, Role.PRODUCT_MANAGER, Role.SELLER, Role.DELIVERY].sort(),
+  );
+  const multiStaff = await adminService.updateUser(multiWorkspace.id, {
+    capabilities: [Role.STAFF, Role.FINANCE, Role.CUSTOMER_SUPPORT, Role.PRODUCT_MANAGER, Role.SELLER, Role.DELIVERY],
+  }, admin.id, {});
+  assert.ok(multiStaff.capabilities.includes(Role.FINANCE));
+  assert.ok(multiStaff.capabilities.includes(Role.STAFF));
+  assert.ok((await adminService.listUsers({ role: 'FINANCE' })).items.some((item) => item.email === 'multi-workspace@example.test'));
+  assert.ok((await adminService.listUsers({ role: 'PRODUCT_MANAGER' })).items.some((item) => item.email === 'multi-workspace@example.test'));
+  await adminService.updateUser(multiWorkspace.id, { capabilities: [Role.CUSTOMER] }, admin.id, {});
   const updatedMulti = await adminService.updateUser(multi.id, { capabilities: [Role.DELIVERY, Role.SELLER] }, admin.id, {});
   assert.equal(updatedMulti.role, Role.SELLER);
   // Delivery access is explicit: removing the DELIVERY capability revokes the

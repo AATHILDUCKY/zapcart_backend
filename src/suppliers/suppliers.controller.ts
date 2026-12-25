@@ -18,7 +18,7 @@ import { CreateSupplierDto, UpdateSupplierDto } from './dto/supplier.dto';
 import { SuppliersService } from './suppliers.service';
 
 @Controller('admin/suppliers')
-@Roles(Role.ADMIN, Role.STAFF, Role.FINANCE)
+@Roles(Role.ADMIN, Role.STAFF, Role.FINANCE, Role.PRODUCT_MANAGER)
 export class SuppliersController {
   constructor(private readonly suppliersService: SuppliersService) {}
 

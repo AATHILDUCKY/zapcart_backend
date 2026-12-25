@@ -14,6 +14,8 @@ enum Role {
   CUSTOMER
   SELLER
   STAFF
+  PRODUCT_MANAGER
+  CUSTOMER_SUPPORT
   ADMIN
   DELIVERY
   INVESTOR
@@ -157,6 +159,7 @@ model User {
   name                String
   phone               String?
   role                Role          @default(CUSTOMER)
+  roles               Role[]        @default([])
   isActive            Boolean       @default(true)
   failedLoginAttempts Int           @default(0)
   lockedUntil         DateTime?
@@ -564,6 +567,10 @@ model Product {
   @@index([shopId])
   @@index([brandId])
   @@index([isActive, isFeatured])
+  @@index([isActive, deletedAt, isFeatured, createdAt])
+  @@index([isActive, deletedAt, createdAt])
+  @@index([categoryId, isActive, deletedAt])
+  @@index([shopId, isActive, deletedAt])
   @@index([price])
   @@index([createdAt])
 }

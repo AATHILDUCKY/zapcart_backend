@@ -27,13 +27,13 @@ export class VariantsController {
     return this.variantsService.listByProduct(productId);
   }
 
-  @Roles(Role.ADMIN, Role.STAFF)
+  @Roles(Role.ADMIN, Role.STAFF, Role.PRODUCT_MANAGER)
   @Post()
   create(@Body() dto: CreateVariantDto, @CurrentUser('id') actorId: string, @Req() req: Request) {
     return this.variantsService.create(dto, actorId, req);
   }
 
-  @Roles(Role.ADMIN, Role.STAFF)
+  @Roles(Role.ADMIN, Role.STAFF, Role.PRODUCT_MANAGER)
   @Patch(':id')
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -44,7 +44,7 @@ export class VariantsController {
     return this.variantsService.update(id, dto, actorId, req);
   }
 
-  @Roles(Role.ADMIN, Role.STAFF)
+  @Roles(Role.ADMIN, Role.STAFF, Role.PRODUCT_MANAGER)
   @Delete(':id')
   remove(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser('id') actorId: string, @Req() req: Request) {
     return this.variantsService.remove(id, actorId, req);

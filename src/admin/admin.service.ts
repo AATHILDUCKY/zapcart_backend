@@ -20,7 +20,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { orderInclude, serializeOrder } from '../orders/orders.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { sanitizeUser } from '../auth/auth.service';
-import { isMainAdminAccount } from '../common/utils/privileges';
+import { isMainAdminAccount, userCapabilities } from '../common/utils/privileges';
 import { CreateAdminUserDto, EmailTestDto, UpdateAdminUserDto, UpdateCustomerDto } from './dto/admin.dto';
 
 const INVESTOR_MANAGED_MESSAGE =
@@ -333,9 +333,7 @@ export class AdminService {
     if (unique.includes(Role.INVESTOR)) {
       throw new BadRequestException(INVESTOR_MANAGED_MESSAGE);
     }
-    if (unique.includes(Role.FINANCE) && (unique.includes(Role.ADMIN) || unique.includes(Role.STAFF))) {
-      throw new BadRequestException('Finance manager access is a separate workspace from administration.');
-    }
+    // Members may hold any combination of workspaces and operational roles.
     return unique.length ? unique : [Role.CUSTOMER];
   }
 
@@ -343,27 +341,12 @@ export class AdminService {
     if (capabilities.includes(Role.ADMIN)) return Role.ADMIN;
     if (capabilities.includes(Role.FINANCE)) return Role.FINANCE;
     if (capabilities.includes(Role.STAFF)) return Role.STAFF;
+    if (capabilities.includes(Role.PRODUCT_MANAGER)) return Role.PRODUCT_MANAGER;
+    if (capabilities.includes(Role.CUSTOMER_SUPPORT)) return Role.CUSTOMER_SUPPORT;
     if (capabilities.includes(Role.SELLER)) return Role.SELLER;
     if (capabilities.includes(Role.INVESTOR)) return Role.INVESTOR;
     if (capabilities.includes(Role.DELIVERY)) return Role.DELIVERY;
     return Role.CUSTOMER;
-  }
-
-  private memberCapabilities(user: {
-    role: Role;
-    ownedShop?: { id: string } | null;
-    investorProfile?: { id: string } | null;
-    deliveryPartner?: { id: string; isActive?: boolean } | null;
-  }): Role[] {
-    // Delivery access is explicit: granted by an administrator (active courier
-    // profile) or the account's primary role is DELIVERY.
-    const capabilities = new Set<Role>([user.role]);
-    if (user.ownedShop) capabilities.add(Role.SELLER);
-    if (user.investorProfile) capabilities.add(Role.INVESTOR);
-    if (user.role === Role.DELIVERY || (user.deliveryPartner && user.deliveryPartner.isActive !== false)) {
-      capabilities.add(Role.DELIVERY);
-    }
-    return Array.from(capabilities);
   }
 
   async listUsers(query: Record<string, string | undefined>) {
@@ -373,15 +356,15 @@ export class AdminService {
     const and: Prisma.UserWhereInput[] = [];
     if (query.role && Object.values(Role).includes(query.role as Role)) {
       const role = query.role as Role;
+      const roleMatches: Prisma.UserWhereInput[] = [{ role }, { roles: { has: role } }];
       if (role === Role.DELIVERY) {
-        and.push({ OR: [{ role }, { deliveryPartner: { is: { isActive: true } } }] });
+        roleMatches.push({ deliveryPartner: { is: { isActive: true } } });
       } else if (role === Role.INVESTOR) {
-        and.push({ OR: [{ role }, { investorProfile: { isNot: null } }] });
+        roleMatches.push({ investorProfile: { isNot: null } });
       } else if (role === Role.SELLER) {
-        and.push({ OR: [{ role }, { ownedShop: { isNot: null } }] });
-      } else {
-        and.push({ role });
+        roleMatches.push({ ownedShop: { isNot: null } });
       }
+      and.push({ OR: roleMatches });
     }
     if (q) {
       and.push({
@@ -435,8 +418,9 @@ export class AdminService {
             }
           : null,
         deliveryPartner: user.deliveryPartner,
-        capabilities: this.memberCapabilities({
+        capabilities: userCapabilities({
           role: user.role,
+          roles: user.roles,
           ownedShop: user.ownedShop,
           investorProfile: user.investorProfile,
           deliveryPartner: user.deliveryPartner,
@@ -475,6 +459,7 @@ export class AdminService {
           phone,
           passwordHash,
           role,
+          roles: capabilities,
           isActive: dto.isActive ?? true,
           // A courier profile is created only when the member is granted delivery access.
           ...(wantsDelivery
@@ -550,7 +535,11 @@ export class AdminService {
       ((nextRole !== undefined && nextRole !== Role.ADMIN) || dto.isActive === false);
     if (removingAdmin) {
       const otherAdmins = await this.prisma.user.count({
-        where: { role: Role.ADMIN, isActive: true, id: { not: id } },
+        where: {
+          isActive: true,
+          id: { not: id },
+          OR: [{ role: Role.ADMIN }, { roles: { has: Role.ADMIN } }],
+        },
       });
       if (otherAdmins === 0) throw new BadRequestException('At least one active administrator is required.');
     }
@@ -614,6 +603,11 @@ export class AdminService {
           phone: dto.phone !== undefined ? sanitizeText(dto.phone, 30) || null : undefined,
           isActive: dto.isActive,
           role: nextRole,
+          ...(capabilities
+            ? { roles: capabilities }
+            : nextRole !== undefined
+              ? { roles: [nextRole] }
+              : {}),
           passwordHash,
         },
       });
@@ -651,16 +645,33 @@ export class AdminService {
         link: '/account',
       });
     } else if (capabilities) {
-      const deliveryGranted = capabilities.includes(Role.DELIVERY);
+      const primary = this.primaryRole(capabilities);
+      const linkByRole: Partial<Record<Role, string>> = {
+        [Role.ADMIN]: '/admin',
+        [Role.STAFF]: '/admin',
+        [Role.FINANCE]: '/admin/finance',
+        [Role.PRODUCT_MANAGER]: '/admin/products',
+        [Role.CUSTOMER_SUPPORT]: '/support',
+        [Role.SELLER]: '/seller',
+        [Role.DELIVERY]: '/delivery',
+      };
+      const roleSummary = capabilities
+        .map((role) => role.toLowerCase().replace(/_/g, ' '))
+        .join(', ');
       void this.notifications?.push({
         userIds: id,
         type: 'ACCOUNT',
-        title: deliveryGranted ? 'Delivery access enabled' : 'Workspace access updated',
-        body: deliveryGranted
-          ? 'An administrator gave you delivery access. Open My deliveries to start accepting parcels.'
-          : `Your roles are now: ${capabilities.join(', ').toLowerCase().replace(/_/g, ' ')}.`,
-        link: deliveryGranted ? '/delivery' : '/account',
-        data: { capabilities, deliveryAccess: deliveryGranted },
+        title: 'Workspace access updated',
+        body: `Your roles are now: ${roleSummary}.`,
+        link: linkByRole[primary] ?? '/account',
+        data: {
+          capabilities,
+          roles: capabilities,
+          primaryRole: primary,
+          deliveryAccess: capabilities.includes(Role.DELIVERY),
+          supportAccess: capabilities.includes(Role.CUSTOMER_SUPPORT),
+          productAccess: capabilities.includes(Role.PRODUCT_MANAGER),
+        },
       });
     }
     return sanitizeUser(updated);
@@ -689,7 +700,11 @@ export class AdminService {
 
     if (target.role === Role.ADMIN && target.isActive) {
       const otherAdmins = await this.prisma.user.count({
-        where: { role: Role.ADMIN, isActive: true, id: { not: id } },
+        where: {
+          isActive: true,
+          id: { not: id },
+          OR: [{ role: Role.ADMIN }, { roles: { has: Role.ADMIN } }],
+        },
       });
       if (otherAdmins === 0) throw new BadRequestException('At least one active administrator is required.');
     }

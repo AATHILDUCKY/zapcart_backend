@@ -35,6 +35,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         name: true,
         phone: true,
         role: true,
+        roles: true,
         isActive: true,
         ownedShop: { select: { id: true } },
         investorProfile: { select: { id: true } },
@@ -44,6 +45,20 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     if (!user || !user.isActive) {
       throw new UnauthorizedException('Your account is inactive or no longer exists.');
     }
+    const capabilities = userCapabilities(user);
+    const isMainAdmin = isMainAdminAccount(user);
+    const payloadCaps = payload.capabilities;
+    const roleChanged = payload.role !== user.role;
+    const capsChanged =
+      payloadCaps !== undefined &&
+      [...payloadCaps].sort().join(',') !== [...capabilities].sort().join(',');
+    const adminChanged =
+      payload.isMainAdmin !== undefined && payload.isMainAdmin !== isMainAdmin;
+    if (roleChanged || capsChanged || adminChanged) {
+      // The account's role or granted capabilities changed after this token
+      // was issued. Force a refresh so the client reloads the correct workspace.
+      throw new UnauthorizedException('Your access has changed. Please refresh your session.');
+    }
     return {
       id: user.id,
       email: user.email,
@@ -51,8 +66,8 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       name: user.name,
       phone: user.phone,
       role: user.role,
-      capabilities: userCapabilities(user),
-      isMainAdmin: isMainAdminAccount(user),
+      capabilities,
+      isMainAdmin,
     };
   }
 }

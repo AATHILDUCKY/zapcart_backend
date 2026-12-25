@@ -34,7 +34,7 @@ import {
 } from './dto/support.dto';
 
 type ReqMeta = { ip?: string; headers?: Record<string, unknown> };
-type Actor = { id: string; role: Role; isMainAdmin?: boolean; name?: string; email?: string };
+type Actor = { id: string; role: Role; capabilities?: Role[]; isMainAdmin?: boolean; name?: string; email?: string };
 
 const ticketInclude = {
   order: {
@@ -199,7 +199,7 @@ export class SupportService {
     });
   }
 
-  /** Live ticket-change feed for the support portal (ADMIN / STAFF). */
+  /** Live ticket-change feed for the support portal (ADMIN / STAFF / CUSTOMER_SUPPORT). */
   streamForStaff() {
     return this.streamSubject(this.staffStream);
   }
@@ -213,8 +213,9 @@ export class SupportService {
     @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
-  private isStaff(actor: Pick<Actor, 'role'>) {
-    return actor.role === Role.ADMIN || actor.role === Role.STAFF;
+  private isStaff(actor: Pick<Actor, 'role' | 'capabilities'>) {
+    const roles = new Set<Role>([actor.role, ...(actor.capabilities ?? [])]);
+    return roles.has(Role.ADMIN) || roles.has(Role.STAFF) || roles.has(Role.CUSTOMER_SUPPORT);
   }
 
   /** Storefront origin used for product / ticket links placed in tickets and emails. */
@@ -603,7 +604,7 @@ export class SupportService {
     });
 
     // Notify the support portal team (admins + staff) in-app.
-    void this.notifications?.notifyAdmins({
+    void this.notifications?.notifySupport({
       type: 'SUPPORT',
       title: `New refund request · ${created.ticketNo}`,
       body: `${order.user.name} asked for a refund on ${orderItem.name} (${order.orderNumber}) — ${reasonLabel.toLowerCase()}.`,
@@ -676,7 +677,7 @@ export class SupportService {
   }
 
   // ---------------------------------------------------------------------------
-  // Support portal (ADMIN / STAFF)
+  // Support portal (ADMIN / STAFF / CUSTOMER_SUPPORT)
   // ---------------------------------------------------------------------------
 
   async adminList(query: Record<string, string | undefined>) {
@@ -846,7 +847,7 @@ export class SupportService {
         data: { ticketId: ticket.id, ticketNo: ticket.ticketNo, orderId: ticket.orderId },
       });
     } else {
-      void this.notifications?.notifyAdmins({
+      void this.notifications?.notifySupport({
         type: 'SUPPORT',
         title: `Customer replied · ${ticket.ticketNo}`,
         body: `${actor.name ?? 'Customer'} on ${itemName}: ${body ? body.slice(0, 140) : 'sent a photo.'}`,
@@ -883,7 +884,7 @@ export class SupportService {
       assigned = ticket.assignee;
     }
     const team = await this.prisma.user.findMany({
-      where: { role: { in: [Role.ADMIN, Role.STAFF] }, isActive: true },
+      where: { role: { in: [Role.ADMIN, Role.STAFF, Role.CUSTOMER_SUPPORT] }, isActive: true },
       select: contactSelect,
       orderBy: [{ role: 'desc' }, { name: 'asc' }],
       take: 12,

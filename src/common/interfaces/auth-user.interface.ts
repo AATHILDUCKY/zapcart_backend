@@ -17,6 +17,9 @@ export interface JwtPayload {
   role: Role;
   name: string;
   username?: string | null;
+  capabilities?: Role[];
+  roles?: Role[];
+  isMainAdmin?: boolean;
   type?: 'access' | 'refresh';
   jti?: string;
   iat?: number;

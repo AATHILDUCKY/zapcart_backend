@@ -17,7 +17,7 @@ export class SearchKeywordsController {
 }
 
 @Controller('admin/search-keywords')
-@Roles(Role.ADMIN, Role.STAFF)
+@Roles(Role.ADMIN)
 export class AdminSearchKeywordsController {
   constructor(private readonly searchKeywords: SearchKeywordsService) {}
 

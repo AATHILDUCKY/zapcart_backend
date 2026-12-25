@@ -41,6 +41,7 @@ export function sanitizeUser(user: UserWithRelations) {
     name: user.name,
     phone: user.phone,
     role: user.role,
+    roles: userCapabilities(user),
     isActive: user.isActive,
     createdAt: user.createdAt,
     lastLoginAt: user.lastLoginAt,
@@ -113,16 +114,17 @@ export class AuthService {
     res.clearCookie('refresh_token', { ...base, path: '/api/auth' });
   }
 
-  private async issueTokens(
-    user: Pick<User, 'id' | 'email' | 'role' | 'name' | 'username'>,
-    req: Request,
-  ) {
+  private async issueTokens(user: UserWithRelations, req: Request) {
+    const capabilities = userCapabilities(user);
     const basePayload: JwtPayload = {
       sub: user.id,
       email: user.email,
       role: user.role,
       name: user.name,
       username: user.username,
+      capabilities,
+      roles: capabilities,
+      isMainAdmin: isMainAdminAccount(user),
       type: 'access',
     };
     const accessToken = await this.jwt.signAsync(basePayload, {

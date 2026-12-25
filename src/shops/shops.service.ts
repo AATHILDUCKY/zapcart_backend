@@ -122,8 +122,11 @@ export class ShopsService {
           _count: { select: { products: { where: { deletedAt: null } } } },
         },
       });
+      const nextRoles = Array.from(new Set([...owner.roles, Role.SELLER]));
       if (owner.role === Role.CUSTOMER) {
-        await tx.user.update({ where: { id: owner.id }, data: { role: Role.SELLER } });
+        await tx.user.update({ where: { id: owner.id }, data: { role: Role.SELLER, roles: nextRoles } });
+      } else if (!owner.roles.includes(Role.SELLER)) {
+        await tx.user.update({ where: { id: owner.id }, data: { roles: nextRoles } });
       }
       return created;
     });

@@ -148,6 +148,11 @@ export class NotificationsService {
     return this.activeUserIds({ role: { in: [Role.ADMIN, Role.STAFF] } });
   }
 
+  /** ADMIN + STAFF + CUSTOMER_SUPPORT accounts (support portal). */
+  async supportIds(): Promise<string[]> {
+    return this.activeUserIds({ role: { in: [Role.ADMIN, Role.STAFF, Role.CUSTOMER_SUPPORT] } });
+  }
+
   /** Only the configured main administrator account(s). */
   async mainAdminIds(): Promise<string[]> {
     if (!this.prisma) return [];
@@ -170,6 +175,11 @@ export class NotificationsService {
 
   async notifyAdmins(input: TargetInput): Promise<void> {
     const userIds = await this.adminIds();
+    if (userIds.length) await this.push({ ...input, userIds });
+  }
+
+  async notifySupport(input: TargetInput): Promise<void> {
+    const userIds = await this.supportIds();
     if (userIds.length) await this.push({ ...input, userIds });
   }
 

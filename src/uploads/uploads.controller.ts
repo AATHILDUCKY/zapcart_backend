@@ -35,7 +35,9 @@ export class UploadAccessGuard implements CanActivate {
     if (folder === 'returns' || folder === 'support' || folder === 'payments' || folder === 'payment-proofs') {
       return Boolean(user?.id);
     }
-    if ([Role.ADMIN, Role.STAFF, Role.SELLER].some(role => role === user.role)) return true;
+    const capabilities = new Set<Role>([user.role, ...(user.capabilities ?? [])]);
+    if (capabilities.has(Role.PRODUCT_MANAGER) && (folder === 'products' || folder === 'brands')) return true;
+    if ([Role.ADMIN, Role.STAFF, Role.SELLER].some((role) => capabilities.has(role))) return true;
     return Boolean(await this.prisma.shop.findFirst({ where: { ownerId: user.id, status: 'ACTIVE' }, select: { id: true } }));
   }
 }

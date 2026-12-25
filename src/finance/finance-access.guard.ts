@@ -6,7 +6,13 @@ import { AuthUser } from '../common/interfaces/auth-user.interface';
 export class FinanceAccessGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const user = context.switchToHttp().getRequest<{ user?: AuthUser }>().user;
-    if (user?.role === Role.FINANCE || user?.isMainAdmin) return true;
+    if (
+      user?.isMainAdmin ||
+      user?.role === Role.FINANCE ||
+      (user?.capabilities ?? []).includes(Role.FINANCE)
+    ) {
+      return true;
+    }
     throw new ForbiddenException('Finance manager or main administrator access is required.');
   }
 }

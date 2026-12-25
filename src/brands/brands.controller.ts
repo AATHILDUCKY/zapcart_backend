@@ -35,7 +35,7 @@ export class BrandsController {
 }
 
 @Controller('admin/brands')
-@Roles(Role.ADMIN, Role.STAFF)
+@Roles(Role.ADMIN, Role.STAFF, Role.PRODUCT_MANAGER)
 export class AdminBrandsController {
   constructor(private readonly brandsService: BrandsService) {}
 
