@@ -21,7 +21,11 @@ export class RegisterDto {
   @IsString()
   @MaxLength(30)
   @Matches(/^[+0-9()\-\s]{7,30}$/, {
-    message: 'Please enter a valid phone number.',
+    message: 'Please enter a valid Sri Lankan mobile number (07XXXXXXXX).',
   })
   phone!: string;
+
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'Enter the 6-digit SMS verification code.' })
+  otp!: string;
 }

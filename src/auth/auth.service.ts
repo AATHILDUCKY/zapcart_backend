@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { Prisma, Role, User } from '@prisma/client';
+import { OtpPurpose, Prisma, Role, User } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import { createHash, randomUUID } from 'crypto';
 import { Request, Response } from 'express';
@@ -21,9 +21,14 @@ import { isMainAdminAccount, userCapabilities } from '../common/utils/privileges
 import { MailService } from '../mail/mail.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { maskPhone, normalizeSriLankanMobile } from '../sms/sms.service';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { ForgotPasswordRequestDto } from './dto/forgot-password-request.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
+import { RequestRegisterOtpDto } from './dto/request-register-otp.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
+import { OtpService } from './otp.service';
 
 const BCRYPT_ROUNDS = 12;
 
@@ -61,6 +66,7 @@ export class AuthService {
     private readonly config: ConfigService,
     private readonly mail: MailService,
     private readonly audit: AuditService,
+    private readonly otp: OtpService,
     @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
@@ -125,6 +131,7 @@ export class AuthService {
       capabilities,
       roles: capabilities,
       isMainAdmin: isMainAdminAccount(user),
+      tokenVersion: user.tokenVersion,
       type: 'access',
     };
     const accessToken = await this.jwt.signAsync(basePayload, {
@@ -166,25 +173,100 @@ export class AuthService {
     return { accessToken, refreshToken, expiresIn: Math.floor(this.accessTtlMs / 1000) };
   }
 
-  async register(dto: RegisterDto, req: Request, res: Response) {
+  private normalizeRegistrationPhone(phone: string | undefined): string {
+    const normalized = normalizeSriLankanMobile(phone);
+    if (!normalized) {
+      throw new BadRequestException(
+        'Enter a valid Sri Lankan mobile number (07XXXXXXXX) to receive your SMS code.',
+      );
+    }
+    return normalized;
+  }
+
+  private otpMessage(purpose: OtpPurpose) {
+    return (code: string, expiresInSeconds: number) => {
+      const minutes = Math.max(1, Math.ceil(expiresInSeconds / 60));
+      const label = purpose === OtpPurpose.REGISTER ? 'verification' : 'password reset';
+      return `Zapcart: Your ${label} code is ${code}. Valid for ${minutes} minutes. Do not share this code with anyone.`;
+    };
+  }
+
+  async requestRegisterOtp(dto: RequestRegisterOtpDto, req: Request) {
     const email = dto.email.trim().toLowerCase();
+    if (dto.name.trim().length < 2) {
+      throw new BadRequestException('Name must be at least 2 characters.');
+    }
+    const phone = this.normalizeRegistrationPhone(dto.phone);
+
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
       throw new ConflictException('An account with this email already exists.');
     }
 
-    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
-    const user = await this.prisma.user.create({
-      data: {
-        email,
-        name: dto.name.trim(),
-        phone: dto.phone?.trim() || null,
-        passwordHash,
-        role: Role.CUSTOMER,
-        // Delivery access is granted by an administrator from Team & roles.
-      },
-      include: { deliveryPartner: { select: { id: true, isActive: true } } },
+    const result = await this.otp.sendOtp({
+      purpose: OtpPurpose.REGISTER,
+      identifier: email,
+      destination: phone,
+      message: this.otpMessage(OtpPurpose.REGISTER),
     });
+
+    await this.audit.log({
+      action: 'REGISTER_OTP_REQUESTED',
+      entity: 'Auth',
+      description: 'Registration SMS verification code sent.',
+      metadata: { purpose: OtpPurpose.REGISTER, phoneHint: maskPhone(phone) },
+      ...requestMeta(req),
+    });
+
+    return {
+      success: true,
+      message: 'Verification code sent to your mobile number.',
+      phoneHint: maskPhone(phone),
+      expiresInSeconds: result.expiresInSeconds,
+      resendAfterSeconds: result.resendAfterSeconds,
+    };
+  }
+
+  async register(dto: RegisterDto, req: Request, res: Response) {
+    const email = dto.email.trim().toLowerCase();
+    const phone = this.normalizeRegistrationPhone(dto.phone);
+    const name = dto.name.trim();
+    if (name.length < 2) {
+      throw new BadRequestException('Name must be at least 2 characters.');
+    }
+
+    const existing = await this.prisma.user.findUnique({ where: { email } });
+    if (existing) {
+      throw new ConflictException('An account with this email already exists.');
+    }
+
+    await this.otp.verifyOtp({
+      purpose: OtpPurpose.REGISTER,
+      identifier: email,
+      destination: phone,
+      code: dto.otp,
+    });
+
+    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+    let user: User & { deliveryPartner?: { id: string; isActive?: boolean } | null };
+    try {
+      user = await this.prisma.user.create({
+        data: {
+          email,
+          name,
+          phone,
+          passwordHash,
+          role: Role.CUSTOMER,
+          // Delivery access is granted by an administrator from Team & roles.
+        },
+        include: { deliveryPartner: { select: { id: true, isActive: true } } },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('An account with this email already exists.');
+      }
+      throw error;
+    }
 
     const tokens = await this.issueTokens(user, req);
     this.setAuthCookies(res, tokens.accessToken, tokens.refreshToken);
@@ -215,6 +297,110 @@ export class AuthService {
     });
 
     return { user: sanitizeUser(user), ...tokens };
+  }
+
+  private async findUserForPasswordReset(identifierRaw: string) {
+    const identifier = identifierRaw.trim().toLowerCase();
+    return this.prisma.user.findFirst({
+      where: { OR: [{ email: identifier }, { username: identifier }] },
+      select: { id: true, email: true, phone: true, isActive: true, passwordHash: true },
+    });
+  }
+
+  async requestPasswordResetOtp(dto: ForgotPasswordRequestDto, req: Request) {
+    // Fail closed when SMS credentials are missing, before looking up accounts.
+    this.otp.ensureAvailable();
+    const policy = this.otp.policy;
+    const generic = {
+      success: true,
+      message:
+        'If an account matches, a verification code has been sent to the registered mobile number.',
+      expiresInSeconds: policy.expiresInSeconds,
+      resendAfterSeconds: policy.resendAfterSeconds,
+    };
+
+    const identifier = dto.identifier.trim();
+    if (!identifier) return generic;
+
+    const user = await this.findUserForPasswordReset(identifier);
+    const destination = normalizeSriLankanMobile(user?.phone);
+    if (!user || !user.isActive || !destination) {
+      return generic;
+    }
+
+    const result = await this.otp.sendOtp({
+      purpose: OtpPurpose.PASSWORD_RESET,
+      identifier: user.id,
+      destination,
+      message: this.otpMessage(OtpPurpose.PASSWORD_RESET),
+      silentRateLimit: true,
+    });
+
+    if (result.sent) {
+      await this.audit.log({
+        userId: user.id,
+        action: 'PASSWORD_RESET_OTP_REQUESTED',
+        entity: 'Auth',
+        entityId: user.id,
+        description: 'Password reset SMS verification code sent.',
+        metadata: { purpose: OtpPurpose.PASSWORD_RESET },
+        ...requestMeta(req),
+      });
+    }
+
+    return generic;
+  }
+
+  async resetPassword(dto: ResetPasswordDto, req: Request, res: Response) {
+    const user = await this.findUserForPasswordReset(dto.identifier);
+    const destination = normalizeSriLankanMobile(user?.phone);
+    if (!user || !user.isActive || !destination) {
+      throw new BadRequestException('Invalid or expired verification code.');
+    }
+
+    await this.otp.verifyOtp({
+      purpose: OtpPurpose.PASSWORD_RESET,
+      identifier: user.id,
+      destination,
+      code: dto.otp,
+    });
+
+    if (await bcrypt.compare(dto.newPassword, user.passwordHash)) {
+      throw new BadRequestException(
+        'New password must be different from your current password.',
+      );
+    }
+
+    const passwordHash = await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS);
+    await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          passwordHash,
+          tokenVersion: { increment: 1 },
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+        },
+      }),
+      this.prisma.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
+    ]);
+    this.clearAuthCookies(res);
+    await this.audit.log({
+      userId: user.id,
+      action: 'PASSWORD_RESET',
+      entity: 'User',
+      entityId: user.id,
+      description: 'Password reset with SMS OTP; all sessions were revoked.',
+      ...requestMeta(req),
+    });
+
+    return {
+      success: true,
+      message: 'Password reset successfully. Please sign in with your new password.',
+    };
   }
 
   async login(dto: LoginDto, req: Request, res: Response) {
@@ -350,6 +536,10 @@ export class AuthService {
       this.clearAuthCookies(res);
       throw new UnauthorizedException('Your account is inactive or no longer exists.');
     }
+    if (payload.tokenVersion !== user.tokenVersion) {
+      this.clearAuthCookies(res);
+      throw new UnauthorizedException('Session is no longer valid. Please sign in again.');
+    }
 
     await this.prisma.refreshToken.update({
       where: { id: stored.id },
@@ -384,7 +574,10 @@ export class AuthService {
 
     const passwordHash = await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS);
     await this.prisma.$transaction([
-      this.prisma.user.update({ where: { id: user.id }, data: { passwordHash } }),
+      this.prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash, tokenVersion: { increment: 1 } },
+      }),
       this.prisma.refreshToken.updateMany({
         where: { userId: user.id, revokedAt: null },
         data: { revokedAt: new Date() },

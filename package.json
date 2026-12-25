@@ -20,7 +20,8 @@
     "test:member-finance": "node -r ts-node/register/transpile-only --test test/member-finance.test.ts",
     "test:returns": "node -r ts-node/register/transpile-only --test test/returns.test.ts",
     "seed:returns": "node -r dotenv/config -r ts-node/register/transpile-only prisma/seed-returns.ts",
-    "test:uploads": "node -r ts-node/register/transpile-only --test test/image-optimize.test.ts"
+    "test:uploads": "node -r ts-node/register/transpile-only --test test/image-optimize.test.ts",
+    "test:otp": "node -r ts-node/register/transpile-only --test test/otp.test.ts"
   },
   "prisma": {
     "seed": "node -r ts-node/register/transpile-only prisma/seed.ts"

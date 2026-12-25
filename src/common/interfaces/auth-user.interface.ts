@@ -20,6 +20,7 @@ export interface JwtPayload {
   capabilities?: Role[];
   roles?: Role[];
   isMainAdmin?: boolean;
+  tokenVersion?: number;
   type?: 'access' | 'refresh';
   jti?: string;
   iat?: number;

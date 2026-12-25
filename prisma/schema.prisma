@@ -164,6 +164,7 @@ model User {
   failedLoginAttempts Int           @default(0)
   lockedUntil         DateTime?
   lastLoginAt         DateTime?
+  tokenVersion        Int           @default(0)
   createdAt           DateTime      @default(now())
   updatedAt           DateTime      @updatedAt
   addresses           Address[]
@@ -925,6 +926,31 @@ model RefreshToken {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+enum OtpPurpose {
+  REGISTER
+  PASSWORD_RESET
+}
+
+model OtpCode {
+  id              String     @id @default(uuid()) @db.Uuid
+  purpose         OtpPurpose
+  identifier      String
+  destination     String
+  codeHash        String
+  expiresAt       DateTime
+  attempts        Int        @default(0)
+  maxAttempts     Int        @default(5)
+  sendCount       Int        @default(1)
+  windowStartedAt DateTime   @default(now())
+  lastSentAt      DateTime   @default(now())
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  @@unique([purpose, identifier])
+  @@index([expiresAt])
+  @@index([purpose, destination, lastSentAt])
 }
 
 model AuditLog {

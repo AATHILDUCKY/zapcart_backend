@@ -16,9 +16,12 @@ import { Public } from '../common/decorators/public.decorator';
 import { AuthUser } from '../common/interfaces/auth-user.interface';
 import { AuthService, sanitizeUser } from './auth.service';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { ForgotPasswordRequestDto } from './dto/forgot-password-request.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { RegisterDto } from './dto/register.dto';
+import { RequestRegisterOtpDto } from './dto/request-register-otp.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Controller('auth')
@@ -30,9 +33,37 @@ export class AuthController {
 
   @Public()
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @Post('register/request-otp')
+  requestRegisterOtp(@Body() dto: RequestRegisterOtpDto, @Req() req: Request) {
+    return this.authService.requestRegisterOtp(dto, req);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post('register')
   register(@Body() dto: RegisterDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     return this.authService.register(dto, req, res);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @Post('forgot-password/request-otp')
+  requestPasswordResetOtp(@Body() dto: ForgotPasswordRequestDto, @Req() req: Request) {
+    return this.authService.requestPasswordResetOtp(dto, req);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @Post('forgot-password/reset')
+  resetPassword(
+    @Body() dto: ResetPasswordDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.authService.resetPassword(dto, req, res);
   }
 
   @Public()

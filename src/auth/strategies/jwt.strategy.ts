@@ -37,6 +37,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         role: true,
         roles: true,
         isActive: true,
+        tokenVersion: true,
         ownedShop: { select: { id: true } },
         investorProfile: { select: { id: true } },
         deliveryPartner: { select: { id: true, isActive: true } },
@@ -44,6 +45,9 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     });
     if (!user || !user.isActive) {
       throw new UnauthorizedException('Your account is inactive or no longer exists.');
+    }
+    if (payload.tokenVersion !== user.tokenVersion) {
+      throw new UnauthorizedException('Your session has expired. Please sign in again.');
     }
     const capabilities = userCapabilities(user);
     const isMainAdmin = isMainAdminAccount(user);
