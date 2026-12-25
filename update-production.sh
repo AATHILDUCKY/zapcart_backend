@@ -8,6 +8,8 @@
 #   SKIP_PULL=1 FORCE_INSTALL=1 SKIP_MIGRATIONS=1 RUN_SEED=1
 #   SKIP_BUILD=1 SKIP_RESTART=1 SKIP_HEALTHCHECK=1
 #   ALLOW_DIRTY=1 PM2_HOME=/path/.pm2
+#   STOP_DURING_UPDATE=0 (keep app running during install),
+#   NPM_NODE_MEMORY=512 (Node heap cap for npm), NPM_OFFLINE=1
 
 set -Eeuo pipefail
 
@@ -21,14 +23,36 @@ ECOSYSTEM_FILE="$APP_DIR/ecosystem.config.cjs"
 LOG_DIR="$APP_DIR/logs"
 LOCK_DIR="$LOG_DIR/.update-production.lock"
 DEPS_HASH_FILE="$APP_DIR/node_modules/.zapcart-deps.sha256"
+PM2_BIN=""
+APP_STOPPED=0
 
 log()  { printf '\n\033[1;34m[update]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[update] ✓\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[update] WARN:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[update] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 cleanup() { rmdir "$LOCK_DIR" 2>/dev/null || true; }
+resolve_pm2() {
+  if [[ -z "$PM2_BIN" ]]; then
+    PM2_BIN="$APP_DIR/node_modules/.bin/pm2"
+    if [[ ! -x "$PM2_BIN" ]]; then
+      PM2_BIN="$(command -v pm2 || true)"
+    fi
+    [[ -n "$PM2_BIN" ]] || die "PM2 not found. Install dependencies or install pm2 globally."
+  fi
+  export PM2_HOME="${PM2_HOME:-$HOME/.pm2}"
+  export PM2_MAX_MEMORY="${PM2_MAX_MEMORY:-$ENV_PM2_MAX_MEMORY}"
+}
+recover_on_error() {
+  local rc=$?
+  if [[ "$APP_STOPPED" == "1" && -n "$PM2_BIN" ]]; then
+    warn "Update failed — restarting $APP_NAME with the previous build"
+    "$PM2_BIN" startOrRestart "$ECOSYSTEM_FILE" --update-env >/dev/null 2>&1 || true
+    "$PM2_BIN" save --force >/dev/null 2>&1 || true
+  fi
+  die "Failed at line $LINENO (exit $rc). Check the output above."
+}
 trap cleanup EXIT
-trap 'die "Failed at line $LINENO. Check the output above."' ERR
+trap recover_on_error ERR
 
 # ---------------------------------------------------------------- preflight
 command -v git >/dev/null 2>&1 || die "git is required."
@@ -101,14 +125,27 @@ else
   DEPS_HASH="$(node -e "const c=require('crypto'),f=require('fs');process.stdout.write(c.createHash('sha256').update(f.readFileSync(process.argv[1])).digest('hex'))" "$DEPS_SOURCE")"
   STORED_HASH="$(cat "$DEPS_HASH_FILE" 2>/dev/null || true)"
   if [[ "${FORCE_INSTALL:-0}" != "1" && -d node_modules && "$STORED_HASH" == "$DEPS_HASH" ]]; then
-    ok "Dependencies unchanged — skipping npm ci"
+    ok "Dependencies unchanged — skipping install"
   else
-    log "Installing Node.js dependencies ($DEPS_SOURCE changed or node_modules missing)"
-    if [[ -f package-lock.json ]]; then
-      npm ci --include=dev --no-audit --no-fund
-    else
-      npm install --include=dev --no-audit --no-fund
+    # npm ci wipes node_modules and needs a lot of RAM; on small VPS servers
+    # that gets OOM-killed. Stop the app to free memory and install
+    # incrementally with a bounded Node heap instead.
+    if [[ "${SKIP_RESTART:-0}" != "1" && "${STOP_DURING_UPDATE:-1}" == "1" ]]; then
+      resolve_pm2
+      APP_PID="$("$PM2_BIN" pid "$APP_NAME" 2>/dev/null | tr -d '[:space:]' || true)"
+      if [[ "$APP_PID" =~ ^[0-9]+$ && "$APP_PID" != "0" ]]; then
+        log "Stopping $APP_NAME temporarily to free memory for dependency install"
+        "$PM2_BIN" stop "$APP_NAME" >/dev/null 2>&1 || true
+        APP_STOPPED=1
+      fi
     fi
+    log "Updating Node.js dependencies (low-memory incremental install)"
+    NPM_FLAGS=(--include=dev --no-audit --no-fund --no-progress --prefer-offline)
+    if [[ "${NPM_OFFLINE:-0}" == "1" ]]; then
+      NPM_FLAGS+=(--offline)
+    fi
+    NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=${NPM_NODE_MEMORY:-512}" \
+      npm install "${NPM_FLAGS[@]}"
     printf '%s\n' "$DEPS_HASH" > "$DEPS_HASH_FILE"
   fi
 fi
@@ -142,16 +179,10 @@ fi
 if [[ "${SKIP_RESTART:-0}" == "1" ]]; then
   warn "SKIP_RESTART=1 — skipping PM2 restart."
 else
-  PM2_BIN="$APP_DIR/node_modules/.bin/pm2"
-  if [[ ! -x "$PM2_BIN" ]]; then
-    PM2_BIN="$(command -v pm2 || true)"
-  fi
-  [[ -n "$PM2_BIN" ]] || die "PM2 not found. Install dependencies or install pm2 globally."
-  export PM2_HOME="${PM2_HOME:-$HOME/.pm2}"
-  export PM2_MAX_MEMORY="${PM2_MAX_MEMORY:-$ENV_PM2_MAX_MEMORY}"
-
+  resolve_pm2
   log "Restarting $APP_NAME with PM2"
   "$PM2_BIN" startOrRestart "$ECOSYSTEM_FILE" --update-env
+  APP_STOPPED=0
   "$PM2_BIN" save --force >/dev/null 2>&1 || true
 fi
 
